@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Data assistant</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--soft:#f3f4f5;--line:#dcdee0;--ink:#191919;--muted:#5f6368;--accent:#1b64be;--on:#fff;--err:#b3261e;
+--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--good:#0aac23;--warn:#fbb315;--bad:#dc3c3d}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#191919;--soft:#262626;--line:#3b3b3b;--ink:#efefef;--muted:#a8a8a8;--accent:#84b9f3;--on:#10233b;--err:#ff9d94;
+--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23}}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;padding:12px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0}
+#info{color:var(--muted);font-size:14px;flex:1 1 260px}
+button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 14px;min-height:40px;cursor:pointer}
+button:hover{background:var(--soft)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+main{flex:1;overflow-y:auto;padding:24px 20px}
+#log,form{max-width:860px;margin:0 auto}
+.ask{margin:28px 0 12px auto;width:fit-content;max-width:85%;background:var(--soft);border-radius:12px;padding:10px 14px;overflow-wrap:anywhere}
+.reply p{margin:0 0 8px;max-width:70ch}.reply ul{margin:0 0 12px;padding-left:20px;max-width:70ch}
+.error{color:var(--err)}
+.result{border-top:1px solid var(--line);padding:18px 0 8px;margin-top:14px}
+h2{font-size:17px;margin:0}
+.scope{color:var(--muted);font-size:14px;margin:2px 0 10px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-bottom:6px}
+.legend i,#tip i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+.chart{width:100%}svg{display:block;width:100%;overflow:visible}
+svg text{fill:var(--muted);font-size:13px}svg .val{fill:var(--ink);font-weight:600}
+.hit{fill:transparent}.hit:hover{fill:var(--ink);fill-opacity:.06}
+.scroll{overflow-x:auto;margin:12px 0;max-height:340px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:7px 12px 7px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--bg)}
+.n{text-align:right;font-variant-numeric:tabular-nums}
+details{font-size:14px;color:var(--muted)}summary{cursor:pointer;padding:6px 0}
+pre{background:var(--soft);color:var(--ink);padding:12px;border-radius:8px;overflow-x:auto;font-size:13px}
+#tries{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}#tries button{text-align:left}
+form{display:flex;gap:10px;width:100%}
+footer{border-top:1px solid var(--line);padding:14px 20px max(14px,env(safe-area-inset-bottom))}
+#q{flex:1;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--muted);border-radius:8px;padding:10px 14px}
+#send{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+#tip{position:fixed;pointer-events:none;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px #0003;padding:8px 12px;font-size:14px;z-index:2}
+</style>
+</head>
+<body>
+<header><h1>Data assistant</h1><span id="info">Connecting…</span><button id="refresh" type="button">Refresh data</button></header>
+<main id="scroller"><div id="log" aria-live="polite">
+  <div id="welcome"><p>Ask about affiliates, products and sales centers. Sample data, last 12 months.</p><div id="tries"></div></div>
+</div></main>
+<footer><form id="form"><input id="q" autocomplete="off" maxlength="1000" aria-label="Your question" placeholder="Tell me the trend for the past 1 month"><button id="send">Ask</button></form></footer>
+<div id="tip" hidden></div>
+<script>
+{
+const $=id=>document.getElementById(id), chatId=Date.now()+'-'+Math.random().toString(36).slice(2);
+const NS='http://www.w3.org/2000/svg';
+// All server values go in as text, never as HTML.
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const svg=(tag,a,text)=>{const e=document.createElementNS(NS,tag);for(const k in a)e.setAttribute(k,a[k]);if(text!=null)e.textContent=text;return e};
+const num=v=>v==null?'–':Number(v).toLocaleString('en-IN',{maximumFractionDigits:1});
+const STATUS={Approved:'var(--good)',Pending:'var(--warn)',Rejected:'var(--bad)'};
+const color=(name,i)=>STATUS[name]||`var(--s${i%6+1})`;
+
+const TRIES=['Tell me the trend for the past 1 month','Which day are most sales centers created?','How many affiliates were approved last month?','Products by category this year','Sales centers by region as a pie chart','What is the average approval time by region?','Show me the latest affiliates'];
+for(const t of TRIES){const b=el('button','',t);b.type='button';b.onclick=()=>ask(t);$('tries').append(b)}
+
+async function call(path,body){
+  const r=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error||'Something went wrong on the server. Try again.');
+  return j;
+}
+const showInfo=i=>$('info').textContent=`${i.mode} · Data as of ${i.loadedAt} · `+Object.entries(i.counts).map(([k,v])=>`${num(v)} ${k}`).join(', ');
+call('info').then(showInfo,()=>$('info').textContent='Could not reach the server');
+$('refresh').onclick=async()=>{$('refresh').disabled=true;try{showInfo(await call('cache/refresh',{}))}catch(e){$('info').textContent=e.message}$('refresh').disabled=false};
+$('form').onsubmit=e=>{e.preventDefault();const q=$('q').value.trim();if(q){$('q').value='';ask(q)}};
+
+let busy=false;
+async function ask(q){
+  if(busy)return;busy=true;$('send').disabled=true;
+  const mine=el('div','ask',q),reply=el('div','reply');reply.append(el('p','','Working…'));
+  $('log').append(mine,reply);mine.scrollIntoView({block:'start'});
+  try{
+    const a=await call('chat',{conversationId:chatId,question:q});
+    reply.replaceChildren(...prose(a.text));
+    for(const r of a.results)reply.append(result(r));
+  }catch(e){reply.replaceChildren(el('p','error',e instanceof TypeError?'Could not reach the server.':e.message))}
+  mine.scrollIntoView({block:'start'});busy=false;$('send').disabled=false;$('q').focus({preventScroll:true});
+}
+function prose(text){
+  const out=[];let ul=null;
+  for(const line of text.split('\n')){
+    if(/^\s*[-•] /.test(line)){if(!ul)out.push(ul=el('ul'));ul.append(el('li','',line.replace(/^\s*[-•] /,'')))}
+    else{ul=null;if(line.trim())out.push(el('p','',line))}
+  }
+  return out;
+}
+function result(r){
+  const box=el('section','result');box.append(el('h2','',r.title));
+  box.append(el('div','scope',(r.title===r.scope?'':r.scope+' · ')+'Data as of '+r.asOf));
+  if(r.chart)box.append(chart(r.chart));
+  if(r.rows.length){
+    const w=el('div','scroll'),t=el('table'),h=el('tr');w.tabIndex=0;w.setAttribute('aria-label','Table: '+r.title);
+    r.columns.forEach(c=>{const th=el('th',c.numeric?'n':'',c.label);th.scope='col';h.append(th)});
+    const thead=el('thead'),body=el('tbody');thead.append(h);
+    r.rows.forEach(row=>{const tr=el('tr');row.forEach((v,i)=>tr.append(el('td',r.columns[i].numeric?'n':'',r.columns[i].numeric?num(v):v)));body.append(tr)});
+    t.append(thead,body);w.append(t);box.append(w);
+  }else box.append(el('p','','No matching records.'));
+  const d=el('details');d.append(el('summary','','How this was worked out'),el('pre','',JSON.stringify(r.query,(k,v)=>v===null?undefined:v,2)));box.append(d);
+  return box;
+}
+
+const tip=$('tip');
+function hover(node,title,rows){
+  node.addEventListener('pointermove',e=>{
+    tip.replaceChildren(el('strong','',title));
+    rows.forEach(([name,v,c])=>{const d=el('div');const i=el('i');i.style.background=c;d.append(i,`${name}: ${num(v)}`);tip.append(d)});
+    tip.hidden=false;const b=tip.getBoundingClientRect();
+    tip.style.left=Math.max(8,Math.min(e.clientX+14,innerWidth-b.width-8))+'px';tip.style.top=Math.max(8,e.clientY-b.height-12)+'px';
+  });
+  node.addEventListener('pointerleave',()=>tip.hidden=true);
+}
+function ticks(max){
+  const raw=max/4,p=10**Math.floor(Math.log10(raw||1)),s=Math.max([1,2,5,10].map(m=>m*p).find(x=>x>=raw)||1,max>=4?1:p);
+  const out=[];for(let v=0;v<max+s;v+=s)out.push(Math.round(v*100)/100);return out;
+}
+function chart(c){
+  const wrap=el('div'),pie=c.type==='pie',names=pie?c.labels:c.series.map(s=>s.name);
+  if(names.length>1){const l=el('div','legend');names.forEach((n,i)=>{const s=el('span'),k=el('i');k.style.background=color(n,i);s.append(k,n);l.append(s)});wrap.append(l)}
+  const box=el('div','chart');wrap.append(box);
+  const draw=()=>{const w=box.clientWidth;if(w)box.replaceChildren(pie?drawPie(c,w):c.type==='line'||c.labels.length>12||WHEN.test(c.labels[0])?columns(c,w):bars(c,w))};
+  let last=0;const ro=new ResizeObserver(()=>{if(box.clientWidth!==last){last=box.clientWidth;draw()}});ro.observe(box);
+  return wrap;
+}
+const WHEN=/^(Week of |Monday$|\d{1,2} \w{3} \d{4}$|\w{3} \d{4}$)/;
+const frame=(w,h,c)=>svg('svg',{viewBox:`0 0 ${w} ${h}`,height:h,role:'img','aria-label':`${c.type} chart of ${c.valueLabel}; the table below has every value`});
+
+// Time and weekdays run left to right, as lines or columns.
+function columns(c,w){
+  const h=270,L=44,R=14,T=22,B=30,n=c.labels.length,stack=c.type==='stacked',line=c.type==='line',S=c.series;
+  const sums=c.labels.map((_,i)=>stack?S.reduce((a,s)=>a+(s.values[i]||0),0):Math.max(...S.map(s=>s.values[i]||0)));
+  const tk=ticks(Math.max(...sums,1)),top=tk.at(-1),y=v=>T+(h-T-B)*(1-v/top),band=(w-L-R)/n,x=i=>L+band*(i+.5),g=frame(w,h,c);
+  for(const t of tk){g.append(svg('line',{x1:L,x2:w-R,y1:y(t),y2:y(t),stroke:'var(--line)'}),svg('text',{x:L-8,y:y(t)+4,'text-anchor':'end'},num(t)))}
+  const short=l=>l.replace('Week of ','').replace(/day$/,m=>w<560?'':m).replace(/^(\d+ \w{3}) \d{4}$/,'$1'),every=Math.ceil(Math.max(...c.labels.map(l=>short(l).length))*8/band);
+  c.labels.forEach((l,i)=>{if((n-1-i)%every===0)g.append(svg('text',{x:x(i),y:h-8,'text-anchor':'middle'},w<560&&/day$/.test(l)?l.slice(0,3):short(l)))});
+  if(line){
+    S.forEach((s,j)=>{let d='',pen='M';s.values.forEach((v,i)=>{if(v==null){pen='M';return}d+=pen+x(i)+' '+y(v);pen='L'});
+      g.append(svg('path',{d,fill:'none',stroke:color(s.name,j),'stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round'}));
+      s.values.forEach((v,i)=>{if(v!=null&&(n<=16||i===n-1))g.append(svg('circle',{cx:x(i),cy:y(v),r:4,fill:color(s.name,j),stroke:'var(--bg)','stroke-width':2}))})});
+  }else{
+    const k=stack?1:S.length,bw=Math.min(24,(band*.7)/k);
+    c.labels.forEach((_,i)=>{let base=0;const live=S.map((s,j)=>[s,j]).filter(([s])=>s.values[i]>0);
+      live.forEach(([s,j],z)=>{const v=s.values[i],x0=stack?x(i)-bw/2:x(i)-k*bw/2+j*bw+(k>1?1:0),W=bw-(k>1?2:0),y0=y(base+v),y1=y(base)-(stack&&base?2:0);
+        const end=!stack||z===live.length-1,r=end?Math.min(4,Math.max(0,y1-y0),W/2):0;
+        g.append(svg('path',{d:`M${x0} ${y1}V${y0+r}q0 ${-r} ${r} ${-r}H${x0+W-r}q${r} 0 ${r} ${r}V${y1}Z`,fill:color(s.name,j)}));if(stack)base+=v})});
+  }
+  const best=sums.indexOf(Math.max(...sums));
+  if(line||S.length===1||stack)g.append(svg('text',{x:Math.min(x(best),w-24),y:y(sums[best])-8,'text-anchor':'middle',class:'val'},num(sums[best])));
+  c.labels.forEach((l,i)=>{const r=svg('rect',{class:'hit',x:L+band*i,y:T,width:band,height:h-T-B});hover(r,l,S.map((s,j)=>[s.name,s.values[i],color(s.name,j)]));g.append(r)});
+  return g;
+}
+// Categories run top to bottom, so long names stay readable.
+function bars(c,w){
+  const S=c.series,stack=c.type==='stacked',k=stack?1:S.length,row=k*18+20,L=Math.min(150,w*.34),R=52,h=c.labels.length*row+4,g=frame(w,h,c);
+  const sums=c.labels.map((_,i)=>stack?S.reduce((a,s)=>a+(s.values[i]||0),0):Math.max(...S.map(s=>s.values[i]||0))),max=Math.max(...sums,1),x=v=>v/max*(w-L-R);
+  c.labels.forEach((l,i)=>{const y=i*row+10;let base=0;
+    const cut=Math.floor(L/8);g.append(svg('text',{x:L-10,y:y+k*9+5,'text-anchor':'end'},l.length>cut?l.slice(0,cut-1)+'…':l));
+    const live=S.map((s,j)=>[s,j]).filter(([s])=>s.values[i]>0);
+    live.forEach(([s,j],z)=>{const v=s.values[i],x0=L+x(base)+(stack&&base?2:0),x1=L+x(base+v),y0=y+(stack?0:j*18),r=!stack||z===live.length-1?Math.min(4,Math.max(0,x1-x0)):0,H=16;
+      g.append(svg('path',{d:`M${x0} ${y0}H${x1-r}q${r} 0 ${r} ${r}V${y0+H-r}q0 ${r} ${-r} ${r}H${x0}Z`,fill:S.length>1?color(s.name,j):STATUS[l]||color(s.name,j)}));
+      if(stack)base+=v;else g.append(svg('text',{x:x1+8,y:y0+13,class:'val'},num(v)))});
+    if(stack)g.append(svg('text',{x:L+x(sums[i])+8,y:y+13,class:'val'},num(sums[i])));
+    const hit=svg('rect',{class:'hit',x:0,y:i*row,width:w,height:row});hover(hit,l,S.map((s,j)=>[s.name,s.values[i],S.length>1?color(s.name,j):STATUS[l]||color(s.name,j)]));g.append(hit)});
+  return g;
+}
+function drawPie(c,w){
+  const v=c.series[0].values,sum=v.reduce((a,b)=>a+b,0)||1,h=240,cx=Math.min(w/2,150),cy=120,R=104,g=frame(w,h,c);let a=-Math.PI/2;
+  v.forEach((n,i)=>{if(!n)return;const share=n/sum,b=a+share*2*Math.PI,p=(t,r)=>`${cx+r*Math.cos(t)} ${cy+r*Math.sin(t)}`;
+    const s=share>.999?svg('circle',{cx,cy,r:R}):svg('path',{d:`M${cx} ${cy}L${p(a,R)}A${R} ${R} 0 ${share>.5?1:0} 1 ${p(b,R)}Z`});
+    s.setAttribute('fill',color(c.labels[i],i));s.setAttribute('stroke','var(--bg)');s.setAttribute('stroke-width',2);hover(s,c.labels[i],[[c.series[0].name,n,color(c.labels[i],i)],['Share %',share*100,color(c.labels[i],i)]]);g.append(s);a=b});
+  if(w>420)v.forEach((n,i)=>{const y=cy-v.length*14+i*28+18;g.append(svg('rect',{x:300,y:y-10,width:10,height:10,rx:3,fill:color(c.labels[i],i)}),svg('text',{x:318,y},c.labels[i]),svg('text',{x:Math.min(w-10,460),y,'text-anchor':'end',class:'val'},`${num(n)} (${Math.round(n/sum*100)}%)`))});
+  return g;
+}
+}
+</script>
+</body>
+</html>
